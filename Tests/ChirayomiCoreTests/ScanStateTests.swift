@@ -66,4 +66,18 @@ struct ScanStateTests {
         #expect(state.update(typing).start == nil)
         #expect(state.update(input(word, 1, held: true)).start == nil)
     }
+
+    /// Shift+Enter for a new line, with Shift held long enough before Enter for a lookup to start.
+    @Test func typingAfterALookupStartedDropsItAndClosesThePopup() throws {
+        var state = ScanState()
+        let id = try start(&state, at: word, time: 0)
+        var typing = input(word, 0.3, held: true, nearPopup: true)
+        typing.isBusy = true
+        let decision = state.update(typing)
+        #expect(decision.cancelsLookup && decision.closesPopup && decision.start == nil)
+        #expect(!state.isCurrent(id))
+        #expect(state.update(input(otherWord, 2, held: true)).start == nil)
+        _ = state.update(input(word, 3, held: false))
+        _ = try start(&state, at: word, time: 4)
+    }
 }
