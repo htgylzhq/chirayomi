@@ -1,23 +1,32 @@
 import AppKit
 import ChirayomiCore
 
+extension ScanKey {
+    var flag: CGEventFlags {
+        switch self {
+        case .shift: .maskShift
+        case .control: .maskControl
+        case .option: .maskAlternate
+        case .command: .maskCommand
+        }
+    }
+}
+
 /// Watches the scan key, and looks up the word under the pointer while it's held by itself.
 @MainActor
 final class Scanner {
     var config: Config { didSet { reload() } }
-    var isEnabled = true { didSet { if !isEnabled { cancel() } } }
+    var isEnabled = true { didSet { if !isEnabled { stop() } } }
     private(set) var service: LookupService?
     /// Whether text recognition is loaded; see Recognizer.warmUp.
     private var isReady = false
     private let capture = Capture()
     private let popup = Popup()
     private var timer: Timer?
-    private var heldSince: Date?
-    /// The key was pressed as part of something else, such as typing a capital: ignored until it's let go.
-    private var isSpoiled = false
-    private var lastPoint: CGPoint?
+    private var state = ScanState()
     private var task: Task<Void, Never>?
-    private var shown: (result: LookupResult, window: WindowUnderPointer?)?
+    /// What the popup shows, with the ID of its lookup.
+    private var shown: (id: Int, result: LookupResult, window: WindowUnderPointer?)?
     private var states: [String: CardState] = [:]
 
     init(config: Config) {
@@ -41,35 +50,31 @@ final class Scanner {
         guard isEnabled else { return }
         let point = CGEvent(source: nil)?.location ?? .zero
         let modifiers = CGEventSource.flagsState(.combinedSessionState).intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
-        guard modifiers == config.scanKey.flag else {
-            heldSince = nil
-            isSpoiled = !modifiers.isEmpty
-            lastPoint = nil
-            if popup.isVisible, !popup.keeps(point) { cancel() }
-            return
-        }
-        let now = Date()
-        if heldSince == nil { heldSince = now }
-        let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
-        if sinceKey < 0.5 || CGEventSource.buttonState(.combinedSessionState, button: .left) {
-            if !popup.contains(point) { isSpoiled = true }
-        }
-        guard !isSpoiled, now.timeIntervalSince(heldSince!) > 0.12, task == nil, !popup.contains(point) else { return }
-        if let lastPoint, hypot(point.x - lastPoint.x, point.y - lastPoint.y) < 3 { return }
-        lastPoint = point
-        task = Task { [weak self] in
-            await self?.scan(point)
-            self?.task = nil
-        }
+        var input = ScanState.Input(point: point, time: ProcessInfo.processInfo.systemUptime, isKeyHeld: modifiers == config.scanKey.flag)
+        input.isOtherModifierHeld = !input.isKeyHeld && !modifiers.isEmpty
+        input.isBusy = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 0.5
+            || CGEventSource.buttonState(.combinedSessionState, button: .left)
+        input.isInPopup = popup.contains(point)
+        input.isNearPopup = popup.isVisible && popup.keeps(point)
+        let decision = state.update(input)
+        if decision.cancelsLookup { task?.cancel() }
+        if decision.closesPopup { closePopup() }
+        if let id = decision.start { task = Task { [weak self] in await self?.scan(point, id: id) } }
     }
 
-    private func cancel() {
+    private func stop() {
         task?.cancel()
+        state.cancel()
+        closePopup()
+    }
+
+    private func closePopup() {
         popup.hide()
         shown = nil
     }
 
-    private func scan(_ point: CGPoint) async {
+    private func scan(_ point: CGPoint, id: Int) async {
+        defer { state.finish(id) }
         let window = WindowUnderPointer(at: point)
         if let id = window?.bundleID, config.ignoredApps.contains(id) { return }
         guard let service else { return }
@@ -84,18 +89,17 @@ final class Scanner {
             let found = try await Task.detached(priority: .userInitiated) {
                 try Recognizer.selection(at: local, in: shot.image, size: shot.rect.size)
             }.value
-            guard !Task.isCancelled, let (selection, lines) = found else { return }
+            guard state.isCurrent(id), let (selection, lines) = found else { return }
             func onScreen(_ length: Int) -> CGRect {
                 (selection.boxes(matching: length, in: lines).first ?? .zero).offsetBy(dx: shot.rect.minX, dy: shot.rect.minY)
             }
             place = onScreen(1)
-            guard let result = try await service.look(up: selection), !Task.isCancelled else { return }
+            guard let result = try await service.look(up: selection), state.isCurrent(id) else { return }
             states = [:]
-            shown = (result, window)
+            shown = (id, result, window)
             popup.show(PopupHTML.page(result, states: states), at: onScreen(result.matchedLength))
-        } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled else { return }
+            guard state.isCurrent(id) else { return }
             shown = nil
             let offline = error is URLError ? "Yomitan isn’t answering. Is the browser open, with “Enable Yomitan API” on?" : error.localizedDescription
             popup.show(PopupHTML.message(offline), at: place)
@@ -122,8 +126,7 @@ final class Scanner {
                 state = .failed(error is URLError ? "Anki or Yomitan isn’t answering. Are both open?" : error.localizedDescription)
             }
             // Another word may have been looked up meanwhile.
-            if self.shown?.result.selection.paragraph.characters == shown.result.selection.paragraph.characters,
-               self.shown?.result.selection.start == shown.result.selection.start { set(state) }
+            if self.shown?.id == shown.id { set(state) }
         }
     }
 }

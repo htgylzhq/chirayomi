@@ -3,6 +3,7 @@ import ChirayomiCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let configFile = ConfigFile()
     private var scanner: Scanner!
     private var statusItem: NSStatusItem!
     private var yomitanStatus = "Yomitan: …"
@@ -12,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         var config = Config()
-        do { config = try Config.load() } catch {
+        do { config = try configFile.load() } catch {
             let alert = NSAlert()
             alert.messageText = "config.json can’t be read. The defaults are used."
             alert.informativeText = error.localizedDescription
@@ -66,10 +67,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func change(_ edit: (inout Config) -> Void) {
-        var config = scanner.config
-        edit(&config)
-        scanner.config = config
-        do { try config.save() } catch { NSAlert(error: error).runModal() }
+        do { scanner.config = try configFile.update(edit) } catch { show(error) }
+    }
+
+    private func show(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "config.json can’t be read or written. It was left as it is."
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
     }
 
     @objc private func toggleEnabled() { scanner.isEnabled.toggle() }
@@ -85,8 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
     }
     @objc private func showConfig() {
-        change { _ in }
-        NSWorkspace.shared.activateFileViewerSelecting([Config.url])
+        do { try configFile.createIfMissing() } catch { return show(error) }
+        NSWorkspace.shared.activateFileViewerSelecting([configFile.url])
     }
     @objc private func quit() { NSApp.terminate(nil) }
 }

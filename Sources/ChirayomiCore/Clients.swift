@@ -51,6 +51,16 @@ public actor YomitanClient {
         return value
     }
 
+    /// Whether Yomitan takes a request. Not getting an answer at all is an error.
+    private func accepts(_ path: String, _ body: [String: Any]) async throws -> Bool {
+        do {
+            _ = try await call(path, body)
+            return true
+        } catch is ServiceError {
+            return false
+        }
+    }
+
     public func version() async throws -> String {
         guard let version = (try await call("yomitanVersion", timeout: 3) as? [String: Any])?["version"] as? String else {
             throw ServiceError("Yomitan API: unexpected answer")
@@ -64,10 +74,10 @@ public actor YomitanClient {
         _ = try await version()
         var profiles = Profiles()
         // A version that takes the index turns an impossible one down; an older one ignores it.
-        profiles.selectable = (try? await call("termEntries", ["term": "a", "profileIndex": 9999])) == nil
+        profiles.selectable = try await !accepts("termEntries", ["term": "a", "profileIndex": 9999])
         var count = 0
         if profiles.selectable {
-            while count < 20, (try? await call("ankiCardFormats", ["profileIndex": count])) != nil { count += 1 }
+            while count < 20, try await accepts("ankiCardFormats", ["profileIndex": count]) { count += 1 }
         }
         for (language, word) in [(Language.japanese, "学校"), (.english, "school")] {
             for index in 0..<max(count, 1) {
@@ -115,18 +125,28 @@ public actor YomitanClient {
         let request: [String: Any] = ["text": text, "type": "term", "markers": markers, "maxEntries": limit, "includeMedia": media]
         do {
             return Self.parse(try await call("ankiFields", body(request, profile), timeout: 30))
-        } catch let error as ServiceError where markers.count > 1 && error.message.contains("could not be found") {
+        } catch let error as ServiceError where markers.count > 1 && Self.isMissingMarker(error) {
             // One marker of a dictionary that was renamed or removed fails the whole request: leave only that one empty.
             var entries: [[String: String]] = []
             var files: [Media] = []
             for marker in markers {
-                guard let part = try? await fields(text, markers: [marker], limit: limit, media: media, profile: profile) else { continue }
+                let part: (entries: [[String: String]], media: [Media])
+                do {
+                    part = try await fields(text, markers: [marker], limit: limit, media: media, profile: profile)
+                } catch let error as ServiceError where Self.isMissingMarker(error) {
+                    continue
+                }
                 while entries.count < part.entries.count { entries.append([:]) }
                 for (index, entry) in part.entries.enumerated() { entries[index].merge(entry) { $1 } }
                 files += part.media
             }
             return (entries, files)
         }
+    }
+
+    /// Whether Yomitan turned a marker down because it doesn't know it, rather than failed.
+    private static func isMissingMarker(_ error: ServiceError) -> Bool {
+        error.message.contains("The partial") && error.message.contains("could not be found")
     }
 
     static func parse(_ answer: Any) -> (entries: [[String: String]], media: [Media]) {
