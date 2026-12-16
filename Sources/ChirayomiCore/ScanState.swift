@@ -63,7 +63,13 @@ public struct ScanState: Sendable {
             return decision
         }
         if heldSince == nil { heldSince = input.time }
-        if input.isBusy, !input.isInPopup { isSpoiled = true }
+        if input.isBusy, !input.isInPopup, !isSpoiled {
+            isSpoiled = true
+            // The key is often held long enough before the other one, as in Shift+Enter, for a lookup to have started.
+            decision.cancelsLookup = lookup != nil
+            decision.closesPopup = true
+            lookup = nil
+        }
         guard !isSpoiled, input.time - heldSince! > Self.holdTime, !input.isInPopup else { return decision }
         if let lookup {
             guard hasLeftWord, input.time - lookup.time > Self.patience else { return decision }
