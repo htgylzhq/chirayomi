@@ -22,7 +22,7 @@ enum Probe {
             guard let (selection, lines) = found else { print("no text there"); return 1 }
             for line in lines { print("  \(String(line.characters))") }
             print("language: \(selection.language.rawValue)\nlooked up: \(selection.lookupText)")
-            let service = try Config.load().service()
+            let service = try ConfigFile().load().service()
             let profiles = try await service.yomitan.profiles(overrides: service.profileOverrides)
             print("profiles: \(profiles.index.map { "\($0.key.rawValue)=\($0.value)" }.sorted()) selectable: \(profiles.selectable)")
             let lookup = clock.now

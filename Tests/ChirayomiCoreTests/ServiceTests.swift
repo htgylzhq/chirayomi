@@ -9,6 +9,8 @@ final class FakeServices: URLProtocol {
     nonisolated(unsafe) static var calls: [Call] = []
     nonisolated(unsafe) static var acceptsProfileIndex = true
     nonisolated(unsafe) static var isDuplicate = false
+    /// The request for the audio alone fails.
+    nonisolated(unsafe) static var audioFails = false
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host()?.hasSuffix(".invalid") == true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -59,6 +61,7 @@ final class FakeServices: URLProtocol {
                                       "Sentence": ["value": "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}"]]]])
         case "ankiFields":
             let markers = body["markers"] as! [String]
+            if audioFails, markers == ["audio"] { return (503, "temporarily unavailable") }
             if markers.contains("single-glossary-gone") { return (500, "The partial single-glossary-gone could not be found") }
             let values = markers.reduce(into: [String: String]()) { $0[$1] = $1 == "audio" ? "[sound:a.mp3]" : "<\($1)>" }
             let media = markers.contains("audio") ? ["a.mp3", "unused.mp3"].map { ["ankiFilename": $0, "content": "AA=="] } : []
@@ -77,6 +80,7 @@ final class FakeServices: URLProtocol {
         FakeServices.calls = []
         FakeServices.acceptsProfileIndex = true
         FakeServices.isDuplicate = false
+        FakeServices.audioFails = false
     }
 
     func selection(_ text: String, at index: Int) throws -> Selection {
@@ -113,6 +117,13 @@ final class FakeServices: URLProtocol {
         #expect(note["fields"] as? [String: String] == ["Word": "<expression>", "Audio": "[sound:a.mp3]", "Gone": "", "Sentence": "I am <b>reluctant</b>."])
         let stored = FakeServices.calls.filter { $0.name == "storeMediaFile" }.compactMap { ($0.body["params"] as? [String: Any])?["filename"] as? String }
         #expect(stored == ["a.mp3"])
+    }
+
+    @Test func failureWithARemovedDictionaryAddsNoIncompleteCard() async throws {
+        let result = try #require(try await service.look(up: selection("I am reluctant.", at: 8)))
+        FakeServices.audioFails = true
+        await #expect(throws: ServiceError.self) { try await service.addCard(result, entry: 0, format: result.formats[0], documentTitle: "", tags: []) }
+        #expect(!FakeServices.calls.contains { ["storeMediaFile", "addNote"].contains($0.name) })
     }
 
     @Test func duplicateStoresNothing() async throws {

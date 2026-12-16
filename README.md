@@ -43,7 +43,7 @@ Hold Shift by itself and point at a word. The popup stays while the pointer is n
 
 From the menu bar icon you can change the scan key, pause scanning, or ignore the app in front. Ignore the browser that has Yomitan, or both popups will appear.
 
-Other settings are in `~/Library/Application Support/Chirayomi/config.json`, read at launch:
+Other settings are in `~/Library/Application Support/Chirayomi/config.json`, read at launch and when you change a setting from the menu:
 
 | Key | Default | |
 |---|---|---|
